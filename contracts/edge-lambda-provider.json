@@ -1,5 +1,5 @@
 {
-  "protocol_version": "v0",
+  "protocol_version": "compute.v1alpha1",
   "id": "edge-lambda-wasm-v1",
   "display_name": "Edge Lambda WASM",
   "plugin_id": "workflow-plugin-edge-compute",
@@ -37,11 +37,20 @@
   "runtime_contract": {
     "profiles": [
       {
-        "id": "wasm-component-artifact-hash-runtime",
+        "id": "wasm-component-wasm-capability-artifact-hash-runtime",
         "runtime_profile": "wasm-component-v1",
         "executor_provider": "wasm-component",
         "execution_security_tier": "wasm-capability",
         "proof_tier": "artifact-hash",
+        "image_digest_required": false,
+        "rootfs_digest_required": false,
+        "writable_rootfs": "forbidden",
+        "privileged": "forbidden",
+        "host_namespaces": "forbidden",
+        "host_socket": "forbidden",
+        "seccomp_disable": "forbidden",
+        "no_new_privileges_disable": "forbidden",
+        "conformance_profiles": ["wasm-component-v1"],
         "wasm": {
           "abi": "wasm-export-i32-v1",
           "component_ref": "provider://workflow-plugin-edge-compute/edge-lambda/handler.wasm",

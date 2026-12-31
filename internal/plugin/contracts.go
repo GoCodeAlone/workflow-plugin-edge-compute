@@ -3,7 +3,7 @@ package plugin
 import (
 	"strings"
 
-	"github.com/GoCodeAlone/workflow-compute/pkg/protocol"
+	"github.com/GoCodeAlone/workflow-plugin-compute-core/protocol"
 )
 
 func ProviderContracts() []protocol.ProviderContract {

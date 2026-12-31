@@ -15,6 +15,12 @@ Both providers require digest-bound WASM components, the `wasm-component`
 executor, the `wasm-capability` security tier, artifact-hash proof, forbidden
 filesystem/native host updates, and relay/offline network compatibility.
 
+The contract records currently use placeholder schema and component digest
+values. They describe the intended provider boundary; they are not evidence of
+published runnable WASM components, verified artifact digests, or an active
+Compute execution service. Real component publication and qualification are
+separate work.
+
 ## Development
 
 ```sh

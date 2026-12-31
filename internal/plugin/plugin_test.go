@@ -2,12 +2,13 @@ package plugin
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/GoCodeAlone/workflow-compute/pkg/protocol"
+	"github.com/GoCodeAlone/workflow-plugin-compute-core/protocol"
 	sdk "github.com/GoCodeAlone/workflow/plugin/external/sdk"
 )
 
@@ -82,13 +83,45 @@ func TestPluginManifestExposesContractFiles(t *testing.T) {
 	if len(manifest.Contracts) != 2 {
 		t.Fatalf("manifest contracts: %+v", manifest.Contracts)
 	}
+	expected := make(map[string]protocol.ProviderContract)
+	for _, contract := range ProviderContracts() {
+		expected[contract.ContractID] = contract
+	}
 	for _, contract := range manifest.Contracts {
-		if _, err := os.Stat(filepath.Join("../..", contract.Path)); err != nil {
-			t.Fatalf("contract path %q: %v", contract.Path, err)
-		}
-		if _, err := os.Stat(filepath.Join("../..", contract.Schema)); err != nil {
-			t.Fatalf("schema path %q: %v", contract.Schema, err)
-		}
+		t.Run(contract.ID, func(t *testing.T) {
+			want, ok := expected[contract.ID]
+			if !ok {
+				t.Fatalf("unexpected manifest contract %q", contract.ID)
+			}
+			delete(expected, contract.ID)
+			raw, err := os.ReadFile(filepath.Join("../..", contract.Path))
+			if err != nil {
+				t.Fatalf("contract path %q: %v", contract.Path, err)
+			}
+			decoder := json.NewDecoder(strings.NewReader(string(raw)))
+			decoder.DisallowUnknownFields()
+			var got protocol.ProviderContract
+			if err := decoder.Decode(&got); err != nil {
+				t.Fatalf("decode contract %q: %v", contract.Path, err)
+			}
+			if err := decoder.Decode(new(any)); err != io.EOF {
+				t.Fatalf("trailing contract data %q: %v", contract.Path, err)
+			}
+			if err := got.Validate(); err != nil {
+				t.Fatalf("invalid published contract %q: %v", contract.Path, err)
+			}
+			gotJSON, gotErr := json.Marshal(got)
+			wantJSON, wantErr := json.Marshal(want)
+			if gotErr != nil || wantErr != nil || string(gotJSON) != string(wantJSON) {
+				t.Fatalf("published contract %q differs from typed provider contract", contract.Path)
+			}
+			if _, err := os.Stat(filepath.Join("../..", contract.Schema)); err != nil {
+				t.Fatalf("schema path %q: %v", contract.Schema, err)
+			}
+		})
+	}
+	if len(expected) != 0 {
+		t.Fatalf("manifest omitted typed provider contracts: %d", len(expected))
 	}
 }
 
