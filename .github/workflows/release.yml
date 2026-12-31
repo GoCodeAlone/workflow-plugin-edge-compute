@@ -3,8 +3,13 @@ on:
   push:
     tags:
       - 'v*'
+  release:
+    types: [published]
 permissions:
   contents: write
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 env:
   GOWORK: 'off'
   GOAUTH: 'off'
@@ -12,61 +17,105 @@ env:
   GOSUMDB: sum.golang.org
 jobs:
   release:
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Install wfctl v0.63.2
-        run: |
-          mkdir -p "${RUNNER_TEMP}/wfctl-bin"
-          curl -sSfL \
-            -o "${RUNNER_TEMP}/wfctl-bin/wfctl" \
-            "https://github.com/GoCodeAlone/workflow/releases/download/v0.63.2/wfctl-linux-amd64"
-          chmod +x "${RUNNER_TEMP}/wfctl-bin/wfctl"
+      - uses: GoCodeAlone/setup-wfctl@2e0915cc52dc050bd004dd2116ee151f5c243de7 # v1.3.0
+        with:
+          use-cache: 'false'
+          version: v0.100.0
+          install-dir: ${{ runner.temp }}/wfctl-bin
+          expected-sha256: 4b853391c744a652f71386d47a4ca47603fb376b990f50c2a5c13da54a63e3a4 # linux-amd64
+          skip-update: true
       - name: Validate plugin contract for publish (pre-build)
-        run: "${{ runner.temp }}/wfctl-bin/wfctl plugin validate-contract --for-publish --tag ${{ github.ref_name }} ."
-      - uses: goreleaser/goreleaser-action@v7
+        run: wfctl plugin validate-contract --for-publish --tag "$GITHUB_REF_NAME" .
+      - name: Verify exact signed source and draft absence
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/qualify-release-draft.sh --preflight
+      - uses: goreleaser/goreleaser-action@5daf1e915a5f0af01ddbcd89a43b8061ff4f1a89
         with:
           distribution: goreleaser
-          version: '~> v2'
+          version: 2.20.7
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # workflow#765: runtime truth-check via plugin verify-capabilities.
+      - name: Verify all release archive contents and checksums
+        run: bash .github/scripts/verify-release-archives.sh "${GITHUB_REF_NAME#v}"
+      - name: Check dependency lock is unchanged
+        run: git diff --exit-code -- go.mod go.sum
+      - name: Validate shipped manifest version
+        run: wfctl plugin validate-contract --for-publish --tag "$GITHUB_REF_NAME" --release-dir . .
       - name: Verify capabilities (runtime truth-check)
         run: |
+          set -euo pipefail
+          test "$(uname -s)" = Linux
           RUNNER_ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
-          BIN=$(jq -r --arg arch "$RUNNER_ARCH" \
-            '[.[] | select(.type=="Binary" and .goos=="linux" and .goarch==$arch and (.name|startswith("workflow-plugin-edge-compute")))] | .[0].path // ""' \
-            dist/artifacts.json)
-          if [ -z "$BIN" ] || [ "$BIN" = "null" ]; then
-            echo "::warning::No matching linux/$RUNNER_ARCH binary in dist/artifacts.json; skipping verify-capabilities"
-            jq '.[] | {name, type, goos, goarch, path}' dist/artifacts.json
-            exit 0
-          fi
-          "${{ runner.temp }}/wfctl-bin/wfctl" plugin verify-capabilities --binary "$BIN" .
-      - name: Publish GitHub release
-        if: ${{ success() }}
+          case "$RUNNER_ARCH" in amd64|arm64) ;; *) exit 1 ;; esac
+          BIN=$(jq -er --arg arch "$RUNNER_ARCH" '
+            [.[] | select(.type=="Binary" and .goos=="linux" and .goarch==$arch
+              and .name=="workflow-plugin-edge-compute" and .extra.ID=="workflow-plugin-edge-compute")]
+            | if length != 1 then error("expected exactly one native plugin")
+              else .[0].path end' dist/artifacts.json)
+          test -f "$BIN"
+          test -r "$BIN"
+          test -x "$BIN"
+          wfctl plugin verify-capabilities --binary "$BIN" .
+      - name: Check exact draft custody
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit "${{ github.ref_name }}" --draft=false --repo "${{ github.repository }}"
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/qualify-release-draft.sh --postdraft
+      - name: Persist draft custody receipt
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: edge-draft-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/edge-draft-receipt-${{ github.run_id }}-${{ github.run_attempt }}/receipt.json
+          if-no-files-found: error
 
   notify-workflow-registry:
     name: Notify workflow-registry
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    needs: release
     if: >-
-      !github.event.deleted
-      && !contains(github.ref_name, '-')
+      github.event_name == 'release'
+      && github.event.action == 'published'
+      && github.event.release.draft == false
+      && github.event.release.prerelease == false
       && github.repository == 'GoCodeAlone/workflow-plugin-edge-compute'
     steps:
+      - name: Verify published immutable release identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          [[ "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
+          [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          [[ "$GITHUB_REF" == "refs/tags/$RELEASE_TAG" && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" |
+            jq -e --arg tag "$RELEASE_TAG" --argjson id "$RELEASE_ID" '
+              .id==$id and .tag_name==$tag and .draft==false and .prerelease==false and .immutable==true' >/dev/null
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG")
+          object=$(jq -er --arg ref "$GITHUB_REF" 'select(.ref==$ref) | .object.sha | select(test("^[a-f0-9]{40}$"))' <<< "$tag")
+          case "$(jq -er .object.type <<< "$tag")" in
+            commit) [[ "$object" == "$GITHUB_SHA" ]] ;;
+            tag) gh api "repos/$GITHUB_REPOSITORY/git/tags/$object" |
+              jq -e --arg tag "$RELEASE_TAG" --arg object "$object" --arg commit "$GITHUB_SHA" '
+                .sha==$object and .tag==$tag and .object.type=="commit" and .object.sha==$commit' >/dev/null ;;
+            *) exit 1 ;;
+          esac
+          gh api "repos/$GITHUB_REPOSITORY/git/commits/$GITHUB_SHA" |
+            jq -e --arg sha "$GITHUB_SHA" '.sha==$sha and .verification.verified==true' >/dev/null
       - name: Trigger registry manifest sync
         uses: peter-evans/repository-dispatch@28959ce8df70de7be546dd1250a005dd32156697  # v4
         with:
@@ -74,4 +123,4 @@ jobs:
           repository: GoCodeAlone/workflow-registry
           event-type: plugin-release
           client-payload: |-
-            {"plugin": "edge-compute", "tag": "${{ github.ref_name }}"}
+            {"plugin": "edge-compute", "tag": "${{ github.event.release.tag_name }}"}

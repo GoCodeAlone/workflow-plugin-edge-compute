@@ -2,7 +2,6 @@ version: 2
 project_name: workflow-plugin-edge-compute
 before:
   hooks:
-    - go mod tidy
     - "sed -i.bak 's/\"version\": \".*\"/\"version\": \"{{ .Version }}\"/' plugin.json && rm -f plugin.json.bak"
 builds:
   - id: workflow-plugin-edge-compute
@@ -10,7 +9,8 @@ builds:
     binary: workflow-plugin-edge-compute
     env:
       - CGO_ENABLED=0
-      - GOPRIVATE=github.com/GoCodeAlone/*
+    flags:
+      - -mod=readonly
     goos:
       - linux
       - darwin
@@ -20,11 +20,15 @@ builds:
     ldflags:
       - -s -w -X github.com/GoCodeAlone/workflow-plugin-edge-compute/internal/plugin.Version={{.Version}}
 archives:
-  - format: tar.gz
+  - formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
     files:
       - plugin.json
+      - contracts/edge-cdn-filter-provider.json
+      - contracts/edge-lambda-provider.json
+      - schemas/edge-cdn-filter-provider.schema.json
+      - schemas/edge-lambda-provider.schema.json
 checksum:
   name_template: "checksums.txt"
 release:
-  draft: false
+  draft: true
