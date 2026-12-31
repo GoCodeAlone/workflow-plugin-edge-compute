@@ -17,9 +17,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - run: go test ./... -race -count=1
       - run: go vet ./...
+      - uses: GoCodeAlone/setup-wfctl@2e0915cc52dc050bd004dd2116ee151f5c243de7 # v1.3.0
+        with:
+          use-cache: 'false'
+          version: v0.100.0
+          install-dir: ${{ runner.temp }}/wfctl-bin
+          expected-sha256: 4b853391c744a652f71386d47a4ca47603fb376b990f50c2a5c13da54a63e3a4 # linux-amd64
+          skip-update: true
+      - name: Validate plugin contract
+        run: wfctl plugin validate-contract .
+      - uses: goreleaser/goreleaser-action@5daf1e915a5f0af01ddbcd89a43b8061ff4f1a89
+        with:
+          distribution: goreleaser
+          version: 2.20.7
+          args: release --snapshot --clean --skip=publish
+      - name: Verify all snapshot archive contents and checksums
+        run: bash .github/scripts/verify-release-archives.sh "$(jq -er .version plugin.json)"
+      - name: Check dependency lock is unchanged
+        run: git diff --exit-code -- go.mod go.sum
